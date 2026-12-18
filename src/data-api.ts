@@ -193,6 +193,12 @@ function officialComment(id: unknown, snippet: Record<string, unknown>, replyCou
 export async function getOfficialComments(
   key: string, videoId: string, order: "top" | "newest", limit: number, parentId?: string,
 ) {
+  if (parentId) {
+    const { items } = await list(key, "commentThreads", { part: "snippet", id: parentId });
+    const thread = items.find((item) => item.snippet?.videoId === videoId
+      && record(item.snippet.topLevelComment).id === parentId);
+    if (!thread) throw new YouTubeFailure("comment_unavailable", "YouTube did not return this comment for the video.");
+  }
   const results = [];
   let nextPageToken: string | undefined;
   do {
@@ -209,7 +215,7 @@ export async function getOfficialComments(
     if (!result) return { videoId, status: "disabled", comments: [], hasMore: false };
     for (const { id, snippet = {} } of result.items) {
       if (parentId) {
-        if (snippet.videoId === videoId && snippet.parentId === parentId) results.push(officialComment(id, snippet));
+        if (snippet.parentId === parentId) results.push(officialComment(id, snippet));
       } else {
         const top = record(snippet.topLevelComment);
         results.push(officialComment(top.id, record(top.snippet), snippet.totalReplyCount));

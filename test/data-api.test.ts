@@ -53,3 +53,25 @@ test("parses standalone post identifiers and public YouTube post URLs", () => {
   assert.equal(parsePost(`https://www.youtube.com/post/${id}`), id);
   assert.equal(parsePost(`https://youtube.com.example.org/post/${id}`), undefined);
 });
+
+test("validates the parent video before accepting replies that omit videoId", async (context) => {
+  const requests: string[] = [];
+  context.mock.method(globalThis, "fetch", async (url: URL) => {
+    requests.push(url.pathname);
+    if (url.pathname.endsWith("/commentThreads")) {
+      assert.equal(url.searchParams.get("id"), "parent");
+      return Response.json({ items: [{ id: "parent", snippet: {
+        videoId: "video", topLevelComment: { id: "parent" },
+      } }] });
+    }
+    assert.equal(url.searchParams.get("parentId"), "parent");
+    return Response.json({ items: [{ id: "reply", snippet: {
+      parentId: "parent", textOriginal: "Reply", updatedAt: "2026-01-03T00:00:00Z",
+    } }] });
+  });
+  const result = await getOfficialComments("test", "video", "top", 1, "parent");
+  assert.equal(result.replies?.[0].id, "reply");
+  assert.equal(result.replies?.[0].updatedAt, "2026-01-03T00:00:00Z");
+  await assert.rejects(getOfficialComments("test", "other-video", "top", 1, "parent"), /did not return/);
+  assert.deepEqual(requests, ["/youtube/v3/commentThreads", "/youtube/v3/comments", "/youtube/v3/commentThreads"]);
+});
