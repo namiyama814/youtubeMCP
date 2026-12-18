@@ -17,6 +17,8 @@ import {
   parseVideoId,
   resolveChannelId,
   searchVideos,
+  searchSuppliedTranscript,
+  suppliedTranscript,
   withYouTube,
   YouTubeFailure,
 } from "./youtube.ts";
@@ -70,6 +72,7 @@ const searchRange = z.object({
   startMs: z.number().int().nonnegative().optional(),
   endMs: z.number().int().nonnegative().optional(),
   context: z.number().int().min(0).max(5).default(0),
+  transcript: suppliedTranscript.optional().describe("An available page from get_video_transcript. Searches just these segments without contacting YouTube."),
 }).refine(({ startMs, endMs }) => startMs === undefined || endMs === undefined || startMs <= endMs,
   "startMs must be at or before endMs");
 
@@ -153,12 +156,13 @@ function makeServer(apiKey: string | undefined) {
   )));
 
   server.registerTool("search_video_transcript", {
-    description: "Find text within timestamped subtitle segments. Use nextOffset to page through matches.",
+    description: "Find text within timestamped subtitles. If get_video_transcript already returned caption segments, supply that page as transcript to search it without fetching again. Use nextOffset to page through matches.",
     inputSchema: searchRange,
     annotations,
-  }, ({ video, language, offset, limit, ...search }) => runTool(() => withYouTube(
-    (youtube) => getVideoTranscript(youtube, video, language, offset, limit, search),
-  )));
+  }, ({ video, language, offset, limit, transcript, ...search }) => runTool(async () => {
+    if (transcript) return searchSuppliedTranscript(video, language, offset, limit, search, transcript);
+    return withYouTube((youtube) => getVideoTranscript(youtube, video, language, offset, limit, search));
+  }));
 
   server.registerTool("get_comment_replies", {
     description: "Get public replies to a parent comment ID from get_video_comments or search_video_comments.",

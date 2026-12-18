@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Innertube } from "youtubei.js/cf-worker";
-import { getVideoComments, getVideoTranscript, parseChannel, parseVideoId, YouTubeFailure } from "../src/youtube.ts";
+import { getVideoComments, getVideoTranscript, parseChannel, parseVideoId, searchSuppliedTranscript, YouTubeFailure } from "../src/youtube.ts";
 
 const videoId = "dQw4w9WgXcQ";
 
@@ -147,4 +147,45 @@ test("checks iOS caption availability when the Android player requests verificat
   const result = await getVideoTranscript(youtube, videoId, "en", 0, 1);
   assert.equal(result.status, "unavailable");
   assert.deepEqual(clients, ["ANDROID", "IOS"]);
+});
+
+test("searches a supplied transcript page and rejects a different video or language", () => {
+  const transcript = { videoId, language: "en", segments: [
+    { startMs: 5300, endMs: 7200, text: "First segment" },
+    { startMs: 7400, endMs: 10400, text: "Welcome to Stanford." },
+  ] };
+  const query = { query: "Stanford", match: "word" as const, context: 1 };
+  const result = searchSuppliedTranscript(videoId, "en", 0, 10, query, transcript);
+  assert.equal(result.source, "supplied");
+  assert.equal(result.segments[0].startMs, 7400);
+  assert.equal(result.segments[0].before?.[0].text, "First segment");
+  assert.throws(() => searchSuppliedTranscript("UF8uR6Z6KLc", "en", 0, 10, query, transcript), /different video/);
+  assert.throws(() => searchSuppliedTranscript(videoId, "ja", 0, 10, query, transcript), /language code/);
+});
+
+test("uses a bounded retry after two transient player verification responses", async () => {
+  const clients: string[] = [];
+  const youtube = {
+    async getBasicInfo(_id: string, { client }: { client: string }) {
+      clients.push(client);
+      if (clients.length <= 2) return { playability_status: { reason: "Sign in to confirm you are not a bot" } };
+      return { basic_info: { title: "Example" }, playability_status: { status: "OK" } };
+    },
+  } as unknown as Innertube;
+  const result = await getVideoTranscript(youtube, videoId, "en", 0, 1);
+  assert.equal(result.status, "unavailable");
+  assert.deepEqual(clients, ["ANDROID", "IOS", "ANDROID"]);
+});
+
+test("does not retry explicit request restrictions", async () => {
+  let attempts = 0;
+  const restriction = new YouTubeFailure("upstream_restricted", "YouTube restricted the request from this Worker.");
+  const youtube = {
+    async getBasicInfo() {
+      attempts++;
+      throw restriction;
+    },
+  } as unknown as Innertube;
+  await assert.rejects(getVideoTranscript(youtube, videoId, "en", 0, 1), (error) => error === restriction);
+  assert.equal(attempts, 1);
 });

@@ -148,10 +148,16 @@ export async function getVideoInfo(youtube: Innertube, videoId: string, detailed
   };
 }
 
+class YouTubePlaybackVerification extends YouTubeFailure {
+  constructor() {
+    super("upstream_restricted", "YouTube requested a verification step.");
+  }
+}
+
 function checkVideoAvailability(info: Awaited<ReturnType<Innertube["getBasicInfo"]>>) {
   const status = info.playability_status;
   if (/confirm.*bot|unusual traffic/i.test(status?.reason ?? "")) {
-    throw new YouTubeFailure("upstream_restricted", "YouTube requested a verification step.");
+    throw new YouTubePlaybackVerification();
   }
   if (!info.basic_info.title) {
     if (status?.status && status.status !== "OK") {
@@ -323,20 +329,40 @@ const captionResponse = z.object({
   })),
 });
 
-async function loadVideoTranscript(
+const captionSegment = z.object({
+  startMs: z.number().nonnegative(),
+  endMs: z.number().nonnegative().optional(),
+  text: z.string(),
+});
+
+export const suppliedTranscript = z.object({
+  videoId: z.string().regex(videoIdPattern),
+  language: z.string().trim().min(1).max(150).optional(),
+  segments: z.array(captionSegment.extend({ text: z.string().min(1).max(10_000) })).min(1).max(500),
+}).refine(({ segments }) => segments.reduce((total, segment) => total + segment.text.length, 0) <= 250_000,
+  "Supply at most 250,000 characters of transcript text.");
+
+async function loadVideoTranscript(youtube: Innertube, videoId: string, language: string | undefined) {
+  const clients = ["ANDROID", "IOS", "ANDROID"] as const;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await loadCaptionTrack(youtube, videoId, language, clients[attempt]);
+    } catch (error) {
+      const canRetry = error instanceof YouTubePlaybackVerification
+        || (error instanceof YouTubeFailure && error.code === "caption_fetch_failed");
+      if (!canRetry || attempt === clients.length - 1) throw error;
+    }
+  }
+}
+
+async function loadCaptionTrack(
   youtube: Innertube,
   videoId: string,
   language: string | undefined,
+  client: "ANDROID" | "IOS",
 ) {
-  let info = await youtube.getBasicInfo(videoId, { client: "ANDROID" });
-  try {
-    checkVideoAvailability(info);
-  } catch (error) {
-    if (!(error instanceof YouTubeFailure) || error.code !== "upstream_restricted") throw error;
-    // YouTube's supported playback clients can return different caption availability.
-    info = await youtube.getBasicInfo(videoId, { client: "IOS" });
-    checkVideoAvailability(info);
-  }
+  const info = await youtube.getBasicInfo(videoId, { client });
+  checkVideoAvailability(info);
   const tracks = info.captions?.caption_tracks ?? [];
   const availableLanguages = tracks.map((track) => ({
     code: track.language_code,
@@ -389,6 +415,9 @@ async function loadVideoTranscript(
       text,
     }] : [];
   });
+  if (!segments.length) {
+    throw new YouTubeFailure("caption_fetch_failed", "YouTube listed captions but returned no caption segments.");
+  }
   return {
     videoId,
     status: "available",
@@ -410,6 +439,35 @@ export async function getVideoTranscript(
   search?: string | TranscriptSearch,
 ) {
   const { segments, ...metadata } = await loadVideoTranscript(youtube, videoId, language);
+  return { ...metadata, ...selectTranscript(segments, videoId, offset, limit, search) };
+}
+
+export function searchSuppliedTranscript(
+  videoId: string, language: string | undefined, offset: number, limit: number, search: TranscriptSearch,
+  transcript: z.infer<typeof suppliedTranscript>,
+) {
+  if (videoId !== transcript.videoId) {
+    throw new YouTubeFailure("invalid_transcript", "The supplied transcript belongs to a different video.");
+  }
+  if (language && transcript.language?.toLowerCase() !== language.toLowerCase()) {
+    throw new YouTubeFailure("invalid_transcript", "Use the language code from the supplied transcript.");
+  }
+  return {
+    videoId,
+    language: transcript.language,
+    status: "available",
+    source: "supplied",
+    ...selectTranscript(transcript.segments, videoId, offset, limit, search),
+  };
+}
+
+function selectTranscript(
+  segments: z.infer<typeof captionSegment>[],
+  videoId: string,
+  offset: number,
+  limit: number,
+  search?: string | TranscriptSearch,
+) {
   const options = typeof search === "string" ? { query: search } : search;
   const normalize = (value: string) => {
     const normalized = value.normalize("NFKC");
@@ -441,7 +499,6 @@ export async function getVideoTranscript(
   });
   const selected = matching.slice(offset, offset + limit);
   return {
-    ...metadata,
     segments: selected,
     text: selected.map(({ text }) => text).join("\n"),
     nextOffset: offset + limit < matching.length ? offset + limit : null,
