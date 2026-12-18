@@ -84,6 +84,14 @@ npm run deploy -- --secrets-file .env.production.local
 
 YouTube.js は YouTube の内部 API を使用します。YouTube 側の仕様変更や送信元による制限で取得できない場合があります。デプロイ先でも各ツールを実行し、実データが返ることを確認してください。
 
+## ChatGPT のカスタムアプリから接続
+
+GitHub OAuth App のホームページ URL は `https://mcp.namiyama.mobi/youtube`、Authorization callback URL は **`https://mcp.namiyama.mobi/youtube/oauth/github/callback`** を指定します。GitHub から取得した値を、Git 管理外のデプロイ用シークレットファイルに `GITHUB_OAUTH_CLIENT_ID` と `GITHUB_OAUTH_CLIENT_SECRET` として保存します。
+
+YouTube Data API キーも利用する本番環境では `npm run deploy -- --mode charts-github --secrets-file .env.production.local` を使います。GitHub OAuth だけを有効にする場合は `github` モードを指定します。Cloudflare KV に OAuth のクライアント、認可、トークンを保存します。GitHub のアクセストークンは、接続を許可された GitHub アカウント（`namiyama814`）の確認に使用します。
+
+ChatGPT で MCP サーバー URL に `https://mcp.namiyama.mobi/youtube`、認証方式に OAuth を指定します。認可・トークン発行・クライアント登録は `/youtube/oauth/` 配下、OAuth 検出 URL は `/.well-known/oauth-protected-resource/youtube` と `/.well-known/oauth-authorization-server/youtube` です。既存の Codex 接続は Bearer トークンを引き続き利用できます。
+
 ## YouTube Data API を有効にする
 
 `get_trending_videos` は [YouTube Data API v3 の `mostPopular`](https://developers.google.com/youtube/data/guides/implementation/videos?hl=en) を使用します。音楽・映画・ゲームなどの地域別チャートです。Google Cloud で YouTube Data API v3 を有効にし、発行したキーを Worker シークレット `YOUTUBE_DATA_API_KEY` に設定します。基本機能は YouTube.js で動作し、一部ツールが API キーを使って詳細項目を追加します。

@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { Hono } from "hono";
+import { githubOAuth, youtubeOrigin, type GitHubOAuthBindings } from "./github-oauth.ts";
 import { z } from "zod";
 import { getChannelVideos, getCommunityPosts, getPlaylist, parsePlaylist } from "./feeds.ts";
 import { getOfficialChannel, getOfficialComments, getOfficialPlaylist, getOfficialVideo, searchOfficialVideos } from "./data-api.ts";
@@ -20,7 +21,7 @@ import {
   YouTubeFailure,
 } from "./youtube.ts";
 
-interface Env {
+interface Env extends GitHubOAuthBindings {
   MCP_BEARER_TOKEN?: string;
   YOUTUBE_DATA_API_KEY?: string;
 }
@@ -342,14 +343,26 @@ for (const route of ["/mcp", "/youtube"]) {
     await next();
   });
 
-  app.all(route, (c) => {
-    const handleMcp = createMcpHandler(() => makeServer(c.env.YOUTUBE_DATA_API_KEY), {
-      route,
-      allowedHostnames: ["mcp.namiyama.mobi", "localhost", "127.0.0.1", "[::1]"],
-    });
-    // Hono exposes the original Worker context with a narrower portable type.
-    return handleMcp(c.req.raw, c.env, c.executionCtx as ExecutionContext);
-  });
+  app.all(route, (c) => handleMcpRequest(c.req.raw, c.env, c.executionCtx as ExecutionContext, route));
 }
 
-export default app;
+function handleMcpRequest(request: Request, env: Env, ctx: ExecutionContext, route: string) {
+  return createMcpHandler(() => makeServer(env.YOUTUBE_DATA_API_KEY), {
+    route,
+    allowedHostnames: ["mcp.namiyama.mobi", "localhost", "127.0.0.1", "[::1]"],
+  })(request, env, ctx);
+}
+
+const oauth = githubOAuth<Env>((request, env, ctx) => handleMcpRequest(request, env, ctx, "/youtube"));
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.origin === youtubeOrigin && env.OAUTH_KV && env.GITHUB_OAUTH_CLIENT_ID && env.GITHUB_OAUTH_CLIENT_SECRET) {
+      const direct = url.pathname === "/youtube" && env.MCP_BEARER_TOKEN
+        && await authorized(request.headers.get("Authorization") ?? undefined, env.MCP_BEARER_TOKEN);
+      if (!direct) return oauth.fetch(request, env, ctx);
+    }
+    return app.fetch(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;

@@ -23,6 +23,7 @@
   "homepage": "https://github.com/namiyama814/youtubeMCP#readme",
   "private": true,
   "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "0.37.1",
     "hono": "5.0.3",
